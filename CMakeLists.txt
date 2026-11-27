@@ -9,10 +9,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Write compile_commands.json (helps editors like VS Code understand the code)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Core library: the order book itself
+add_library(orderbook_lib src/order_book.cpp)
+target_include_directories(orderbook_lib PUBLIC include)
+target_compile_options(orderbook_lib PRIVATE -Wall -Wextra -Wpedantic)
+
 # Main program
 add_executable(orderbook src/main.cpp)
-target_include_directories(orderbook PRIVATE include)
-target_compile_options(orderbook PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(orderbook PRIVATE orderbook_lib)
 
 # ---- Tests (GoogleTest downloaded automatically at configure time) ----
 include(FetchContent)
@@ -27,8 +31,7 @@ FetchContent_MakeAvailable(googletest)
 enable_testing()
 
 add_executable(unit_tests tests/test_basic.cpp)
-target_include_directories(unit_tests PRIVATE include)
-target_link_libraries(unit_tests PRIVATE GTest::gtest_main)
+target_link_libraries(unit_tests PRIVATE orderbook_lib GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)

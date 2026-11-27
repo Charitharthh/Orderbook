@@ -1,0 +1,36 @@
+#pragma once
+
+#include <functional> // std::greater
+#include <list>
+#include <map>
+#include <optional>
+#include <vector>
+
+#include "orderbook/order.h"
+
+namespace orderbook {
+
+class OrderBook {
+public:
+    // Match the incoming limit order against the opposite side.
+    // Any unfilled remainder rests in the book.
+    // Returns the trades that happened, in the order they happened.
+    std::vector<Trade> addLimitOrder(const Order& order);
+
+    // Read-only queries (const: they never change the book).
+    std::optional<Price> bestBid() const;  // empty if there are no bids
+    std::optional<Price> bestAsk() const;  // empty if there are no asks
+    Quantity volumeAt(Side side, Price price) const;  // total units resting at that price
+
+private:
+    // One price level = a FIFO queue of orders (oldest at the front).
+    using Level = std::list<Order>;
+
+    // Bids: highest price first, so begin() is the best bid.
+    std::map<Price, Level, std::greater<Price>> bids_;
+
+    // Asks: lowest price first (the default), so begin() is the best ask.
+    std::map<Price, Level> asks_;
+};
+
+}  // namespace orderbook

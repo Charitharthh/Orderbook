@@ -3,7 +3,8 @@
 
 using namespace orderbook;
 
-// Yesterday's example: a buy sweeps two ask levels.
+// ---------------- Matching tests ----------------
+
 TEST(Matching, BuySweepsMultipleLevels) {
     OrderBook book;
     book.addLimitOrder({1, Side::Sell, 101, 5});
@@ -138,4 +139,77 @@ TEST(Matching, EmptyBookHasNoPrices) {
 
     EXPECT_FALSE(book.bestBid().has_value());
     EXPECT_FALSE(book.bestAsk().has_value());
+}
+
+// ---------------- Cancel tests ----------------
+
+TEST(Cancel, RemovesRestingOrder) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 5});
+
+    EXPECT_TRUE(book.cancel(1));
+
+    EXPECT_EQ(book.volumeAt(Side::Sell, 101), 0);
+    EXPECT_FALSE(book.bestAsk().has_value());  // level removed, not left empty
+}
+
+TEST(Cancel, UnknownIdReturnsFalse) {
+    OrderBook book;
+
+    EXPECT_FALSE(book.cancel(42));
+}
+
+TEST(Cancel, TwiceReturnsFalseSecondTime) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 5});
+
+    EXPECT_TRUE(book.cancel(1));
+    EXPECT_FALSE(book.cancel(1));  // already gone: must not crash or double-erase
+}
+
+TEST(Cancel, FilledOrderCannotBeCancelled) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 100, 5});
+    book.addLimitOrder({2, Side::Buy, 100, 5});  // fully fills order 1
+
+    EXPECT_FALSE(book.cancel(1));  // filled: removed from index_ during matching
+    EXPECT_FALSE(book.cancel(2));  // fully filled on arrival: never rested
+}
+
+TEST(Cancel, AfterPartialFill) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 100, 5});
+    book.addLimitOrder({2, Side::Buy, 100, 2});  // order 1 has 3 left
+
+    EXPECT_TRUE(book.cancel(1));
+
+    EXPECT_EQ(book.volumeAt(Side::Sell, 100), 0);
+    EXPECT_FALSE(book.bestAsk().has_value());
+}
+
+TEST(Cancel, KeepsLevelWhenOthersRemain) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 3});
+    book.addLimitOrder({2, Side::Sell, 101, 4});
+
+    EXPECT_TRUE(book.cancel(1));
+
+    EXPECT_EQ(book.volumeAt(Side::Sell, 101), 4);  // only order 2 left
+    EXPECT_EQ(book.bestAsk(), 101);                 // level still exists
+}
+
+TEST(Cancel, MiddleOrderKeepsTimePriority) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 1});
+    book.addLimitOrder({2, Side::Sell, 101, 1});
+    book.addLimitOrder({3, Side::Sell, 101, 1});
+
+    EXPECT_TRUE(book.cancel(2));  // remove from the middle of the queue
+
+    auto trades = book.addLimitOrder({4, Side::Buy, 101, 2});
+
+    ASSERT_EQ(trades.size(), 2u);
+    EXPECT_EQ(trades[0].makerId, 1u);  // oldest first
+    EXPECT_EQ(trades[1].makerId, 3u);  // order 2 skipped, 3 keeps its place
+    EXPECT_EQ(book.volumeAt(Side::Sell, 101), 0);
 }

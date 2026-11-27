@@ -30,7 +30,7 @@ FetchContent_MakeAvailable(googletest)
 
 enable_testing()
 
-add_executable(unit_tests tests/test_basic.cpp)
+add_executable(unit_tests tests/test_basic.cpp tests/test_order_book.cpp)
 target_link_libraries(unit_tests PRIVATE orderbook_lib GTest::gtest_main)
 
 include(GoogleTest)

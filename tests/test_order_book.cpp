@@ -1,0 +1,141 @@
+#include <gtest/gtest.h>
+#include "orderbook/order_book.h"
+
+using namespace orderbook;
+
+// Yesterday's example: a buy sweeps two ask levels.
+TEST(Matching, BuySweepsMultipleLevels) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 5});
+    book.addLimitOrder({2, Side::Sell, 101, 3});
+    book.addLimitOrder({3, Side::Sell, 102, 4});
+    book.addLimitOrder({4, Side::Buy, 100, 2});
+
+    auto trades = book.addLimitOrder({5, Side::Buy, 102, 10});
+
+    ASSERT_EQ(trades.size(), 3u);  // ASSERT stops the test if wrong, so trades[2] below is safe
+
+    EXPECT_EQ(trades[0].makerId, 1u);
+    EXPECT_EQ(trades[0].price, 101);
+    EXPECT_EQ(trades[0].quantity, 5);
+
+    EXPECT_EQ(trades[1].makerId, 2u);
+    EXPECT_EQ(trades[1].price, 101);
+    EXPECT_EQ(trades[1].quantity, 3);
+
+    EXPECT_EQ(trades[2].makerId, 3u);
+    EXPECT_EQ(trades[2].price, 102);
+    EXPECT_EQ(trades[2].quantity, 2);
+
+    // Book after: 2 left at 102 (order 3), bid at 100 untouched, nothing at 101.
+    EXPECT_EQ(book.volumeAt(Side::Sell, 102), 2);
+    EXPECT_EQ(book.volumeAt(Side::Sell, 101), 0);
+    EXPECT_EQ(book.bestAsk(), 102);
+    EXPECT_EQ(book.bestBid(), 100);
+}
+
+TEST(Matching, NoCrossRestsBothSides) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 5});
+
+    auto trades = book.addLimitOrder({2, Side::Buy, 100, 5});
+    EXPECT_TRUE(trades.empty());
+
+    // Book after: sell at 101 untouched, bid at 100 untouched
+    EXPECT_EQ(book.volumeAt(Side::Sell, 101), 5);
+    EXPECT_EQ(book.volumeAt(Side::Buy, 100), 5);
+    EXPECT_EQ(book.bestAsk(), 101);
+    EXPECT_EQ(book.bestBid(), 100);
+}
+
+TEST(Matching, PartialFillRestsRemainder) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 100, 5});
+
+    auto trades = book.addLimitOrder({2, Side::Buy, 100, 8});
+
+    ASSERT_EQ(trades.size(), 1u);  // ASSERT stops the test if wrong, so trades[0] below is safe
+
+    EXPECT_EQ(trades[0].makerId, 1u);
+    EXPECT_EQ(trades[0].price, 100);
+    EXPECT_EQ(trades[0].quantity, 5);
+
+    // Book after: 3 left at 100 (order 2), asks empty
+    EXPECT_EQ(book.volumeAt(Side::Sell, 100), 0);
+    EXPECT_EQ(book.volumeAt(Side::Buy, 100), 3);
+    EXPECT_FALSE(book.bestAsk().has_value());
+    EXPECT_EQ(book.bestBid(), 100);
+}
+
+TEST(Matching, SamePriceFillsOldestFirst) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 3});
+    book.addLimitOrder({2, Side::Sell, 101, 3});
+
+    auto trades = book.addLimitOrder({3, Side::Buy, 101, 4});
+
+    ASSERT_EQ(trades.size(), 2u);  // ASSERT stops the test if wrong, so trades[1] below is safe
+
+    EXPECT_EQ(trades[0].makerId, 1u);
+    EXPECT_EQ(trades[0].price, 101);
+    EXPECT_EQ(trades[0].quantity, 3);
+
+    EXPECT_EQ(trades[1].makerId, 2u);
+    EXPECT_EQ(trades[1].price, 101);
+    EXPECT_EQ(trades[1].quantity, 1);
+
+    // Book after: 2 left at 101 (order 2)
+    EXPECT_EQ(book.volumeAt(Side::Sell, 101), 2);
+    EXPECT_EQ(book.bestAsk(), 101);
+    EXPECT_FALSE(book.bestBid().has_value());
+}
+
+TEST(Matching, TradesAtMakerPrice) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 100, 5});
+
+    auto trades = book.addLimitOrder({2, Side::Buy, 105, 5});
+
+    ASSERT_EQ(trades.size(), 1u);  // ASSERT stops the test if wrong, so trades[0] below is safe
+
+    EXPECT_EQ(trades[0].makerId, 1u);
+    EXPECT_EQ(trades[0].price, 100);
+    EXPECT_EQ(trades[0].quantity, 5);
+
+    // Book after: nothing left
+    EXPECT_FALSE(book.bestAsk().has_value());
+    EXPECT_FALSE(book.bestBid().has_value());
+}
+
+TEST(Matching, SellSweepsMultipleBids) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Buy, 100, 4});
+    book.addLimitOrder({2, Side::Buy, 99, 4});
+
+    auto trades = book.addLimitOrder({3, Side::Sell, 99, 6});
+
+    ASSERT_EQ(trades.size(), 2u);  // ASSERT stops the test if wrong, so trades[1] below is safe
+
+    EXPECT_EQ(trades[0].makerId, 1u);
+    EXPECT_EQ(trades[0].takerId, 3u);
+    EXPECT_EQ(trades[0].price, 100);
+    EXPECT_EQ(trades[0].quantity, 4);
+
+    EXPECT_EQ(trades[1].makerId, 2u);
+    EXPECT_EQ(trades[1].takerId, 3u);
+    EXPECT_EQ(trades[1].price, 99);
+    EXPECT_EQ(trades[1].quantity, 2);
+
+    // Book after: 2 left at 99 (order 2)
+    EXPECT_EQ(book.volumeAt(Side::Buy, 99), 2);
+    EXPECT_EQ(book.volumeAt(Side::Buy, 100), 0);
+    EXPECT_FALSE(book.bestAsk().has_value());
+    EXPECT_EQ(book.bestBid(), 99);
+}
+
+TEST(Matching, EmptyBookHasNoPrices) {
+    OrderBook book;
+
+    EXPECT_FALSE(book.bestBid().has_value());
+    EXPECT_FALSE(book.bestAsk().has_value());
+}

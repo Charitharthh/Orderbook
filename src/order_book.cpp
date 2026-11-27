@@ -1,5 +1,7 @@
 #include "orderbook/order_book.h"
-#include <algorithm> // for std::min
+
+#include <algorithm>  // std::min
+#include <iterator>   // std::prev
 
 namespace orderbook {
 
@@ -26,6 +28,7 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
                 maker.quantity -= fill;
 
                 if (maker.quantity == 0) {
+                    index_.erase(maker.id);  // before pop_front: maker is invalid after it
                     level.pop_front();
                 }
             }
@@ -37,7 +40,9 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
 
         // Rest any unfilled part at the back of its price level (time priority).
         if (remaining > 0) {
-            bids_[order.price].push_back(Order{order.id, Side::Buy, order.price, remaining});
+            Level& level = bids_[order.price];  // one lookup; creates the level if missing
+            level.push_back(Order{order.id, Side::Buy, order.price, remaining});
+            index_[order.id] = OrderLocation{Side::Buy, order.price, std::prev(level.end())};
         }
 
         return trades;
@@ -46,11 +51,11 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
         std::vector<Trade> trades;
         Quantity remaining = order.quantity;
 
+        // Walk bid levels from the best (highest) price downward.
         while (remaining > 0 && !bids_.empty()) {
             auto it = bids_.begin();
             Price levelPrice = it->first;
-
-            if (levelPrice < order.price) {break;}
+            if (levelPrice < order.price) {break;}  // too cheap for this seller
 
             Level& level = it->second;
 
@@ -63,6 +68,7 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
                 maker.quantity -= fill;
 
                 if (maker.quantity == 0) {
+                    index_.erase(maker.id);
                     level.pop_front();
                 }
             }
@@ -73,11 +79,41 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
         }
 
         if (remaining > 0) {
-            asks_[order.price].push_back(Order{order.id, Side::Sell, order.price, remaining});
+            Level& level = asks_[order.price];
+            level.push_back(Order{order.id, Side::Sell, order.price, remaining});
+            index_[order.id] = OrderLocation{Side::Sell, order.price, std::prev(level.end())};
         }
 
         return trades;
     }
+}
+
+// Placeholder: real logic comes in the next step.
+bool OrderBook::cancel(OrderId id) {
+    auto location = index_.find(id);
+    if (location == index_.end()) {return false;}  // not resting: already filled, cancelled, or unknown
+
+    if (location->second.side == Side::Buy) {
+        auto levelIt = bids_.find(location->second.price);
+        Level& level = levelIt->second;
+        level.erase(location->second.it);  // O(1): we already know exactly where it is
+
+        if (level.empty()) {
+            bids_.erase(levelIt);  // drop the empty price level
+        }
+    }
+    else {
+        auto levelIt = asks_.find(location->second.price);
+        Level& level = levelIt->second;
+        level.erase(location->second.it);
+
+        if (level.empty()) {
+            asks_.erase(levelIt);
+        }
+    }
+
+    index_.erase(location);  // last: `location` is used above, so remove it only when done
+    return true;
 }
 
 std::optional<Price> OrderBook::bestBid() const {

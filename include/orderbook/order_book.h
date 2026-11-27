@@ -1,9 +1,10 @@
 #pragma once
 
-#include <functional> // std::greater
+#include <functional>  // std::greater
 #include <list>
 #include <map>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "orderbook/order.h"
@@ -16,6 +17,10 @@ public:
     // Any unfilled remainder rests in the book.
     // Returns the trades that happened, in the order they happened.
     std::vector<Trade> addLimitOrder(const Order& order);
+
+    // Remove a resting order by ID. Returns true if it was found and removed,
+    // false if no such order is resting (already filled, cancelled, or never existed).
+    bool cancel(OrderId id);
 
     // Read-only queries (const: they never change the book).
     std::optional<Price> bestBid() const;  // empty if there are no bids
@@ -31,6 +36,16 @@ private:
 
     // Asks: lowest price first (the default), so begin() is the best ask.
     std::map<Price, Level> asks_;
+
+    // Where a resting order lives, so cancel can find it in O(1).
+    struct OrderLocation {
+        Side side;
+        Price price;
+        Level::iterator it;  // stays valid: std::list never moves its elements
+    };
+
+    // Every resting order's ID -> its location. Must be kept in sync with bids_/asks_.
+    std::unordered_map<OrderId, OrderLocation> index_;
 };
 
 }  // namespace orderbook

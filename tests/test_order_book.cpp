@@ -213,3 +213,68 @@ TEST(Cancel, MiddleOrderKeepsTimePriority) {
     EXPECT_EQ(trades[1].makerId, 3u);  // order 2 skipped, 3 keeps its place
     EXPECT_EQ(book.volumeAt(Side::Sell, 101), 0);
 }
+
+// ---------------- Market order tests ----------------
+
+TEST(Market, BuySweepsAnyPrice) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 2});
+    book.addLimitOrder({2, Side::Sell, 105, 3});  // far above 101: a limit buy at 101 would stop here
+
+    auto trades = book.addMarketOrder(3, Side::Buy, 4);
+
+    ASSERT_EQ(trades.size(), 2u);
+    EXPECT_EQ(trades[0].makerId, 1u);
+    EXPECT_EQ(trades[0].price, 101);
+    EXPECT_EQ(trades[0].quantity, 2);
+    EXPECT_EQ(trades[1].makerId, 2u);
+    EXPECT_EQ(trades[1].price, 105);
+    EXPECT_EQ(trades[1].quantity, 2);
+
+    EXPECT_EQ(book.volumeAt(Side::Sell, 105), 1);  // order 2 has 1 left
+}
+
+TEST(Market, LeftoverIsDiscardedNotRested) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 2});
+
+    auto trades = book.addMarketOrder(2, Side::Buy, 5);  // wants 5, only 2 available
+
+    ASSERT_EQ(trades.size(), 1u);
+    EXPECT_EQ(trades[0].quantity, 2);
+
+    EXPECT_FALSE(book.bestBid().has_value());  // the 3 unfilled units did NOT rest
+    EXPECT_FALSE(book.bestAsk().has_value());  // the ask side is used up
+    EXPECT_FALSE(book.cancel(2));              // not in the index either
+}
+
+TEST(Market, OnEmptyBookDoesNothing) {
+    OrderBook book;
+
+    auto trades = book.addMarketOrder(1, Side::Buy, 5);
+
+    EXPECT_TRUE(trades.empty());
+    EXPECT_FALSE(book.bestBid().has_value());
+    EXPECT_FALSE(book.bestAsk().has_value());
+}
+
+TEST(Market, SellSweepsBids) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Buy, 100, 2});
+    book.addLimitOrder({2, Side::Buy, 90, 2});
+
+    auto trades = book.addMarketOrder(3, Side::Sell, 3);
+
+    ASSERT_EQ(trades.size(), 2u);
+    EXPECT_EQ(trades[0].makerId, 1u);
+    EXPECT_EQ(trades[0].takerId, 3u);
+    EXPECT_EQ(trades[0].price, 100);
+    EXPECT_EQ(trades[0].quantity, 2);
+    EXPECT_EQ(trades[1].makerId, 2u);
+    EXPECT_EQ(trades[1].takerId, 3u);
+    EXPECT_EQ(trades[1].price, 90);
+    EXPECT_EQ(trades[1].quantity, 1);
+
+    EXPECT_EQ(book.volumeAt(Side::Buy, 90), 1);  // order 2 has 1 left
+    EXPECT_FALSE(book.bestAsk().has_value());    // nothing rested on the sell side
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>  // std::greater
+#include <limits>      // std::numeric_limits
 #include <list>
 #include <map>
 #include <optional>
@@ -18,6 +19,9 @@ public:
     // Returns the trades that happened, in the order they happened.
     std::vector<Trade> addLimitOrder(const Order& order);
 
+    // Match immediately at any price. Any unfilled remainder is discarded, never rested.
+    std::vector<Trade> addMarketOrder(OrderId id, Side side, Quantity quantity);
+
     // Remove a resting order by ID. Returns true if it was found and removed,
     // false if no such order is resting (already filled, cancelled, or never existed).
     bool cancel(OrderId id);
@@ -28,6 +32,9 @@ public:
     Quantity volumeAt(Side side, Price price) const;  // total units resting at that price
 
 private:
+    // Shared matching loop. restRemainder = true for limit orders, false for market orders.
+    std::vector<Trade> match(const Order& order, bool restRemainder);
+
     // One price level = a FIFO queue of orders (oldest at the front).
     using Level = std::list<Order>;
 

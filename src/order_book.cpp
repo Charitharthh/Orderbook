@@ -2,10 +2,28 @@
 
 #include <algorithm>  // std::min
 #include <iterator>   // std::prev
+#include <limits>     // std::numeric_limits
 
 namespace orderbook {
 
+// ---------------- Public order entry ----------------
+
 std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
+    return match(order, true);  // leftover rests in the book
+}
+
+std::vector<Trade> OrderBook::addMarketOrder(OrderId id, Side side, Quantity quantity) {
+    // An extreme price means the price check in match() never stops the order:
+    // no ask is above max(), and no bid is below min() (prices can be negative).
+    Price extreme = (side == Side::Buy) ? std::numeric_limits<Price>::max()
+                                        : std::numeric_limits<Price>::min();
+
+    return match(Order{id, side, extreme, quantity}, false);  // leftover discarded
+}
+
+// ---------------- Shared matching loop ----------------
+
+std::vector<Trade> OrderBook::match(const Order& order, bool restRemainder) {
     if (order.side == Side::Buy) {
         std::vector<Trade> trades;
         Quantity remaining = order.quantity;
@@ -38,8 +56,8 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
             }
         }
 
-        // Rest any unfilled part at the back of its price level (time priority).
-        if (remaining > 0) {
+        // Limit orders rest any unfilled part at the back of its price level.
+        if (restRemainder && remaining > 0) {
             Level& level = bids_[order.price];  // one lookup; creates the level if missing
             level.push_back(Order{order.id, Side::Buy, order.price, remaining});
             index_[order.id] = OrderLocation{Side::Buy, order.price, std::prev(level.end())};
@@ -78,7 +96,7 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
             }
         }
 
-        if (remaining > 0) {
+        if (restRemainder && remaining > 0) {
             Level& level = asks_[order.price];
             level.push_back(Order{order.id, Side::Sell, order.price, remaining});
             index_[order.id] = OrderLocation{Side::Sell, order.price, std::prev(level.end())};
@@ -88,7 +106,8 @@ std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
     }
 }
 
-// Placeholder: real logic comes in the next step.
+// ---------------- Cancel ----------------
+
 bool OrderBook::cancel(OrderId id) {
     auto location = index_.find(id);
     if (location == index_.end()) {return false;}  // not resting: already filled, cancelled, or unknown
@@ -115,6 +134,8 @@ bool OrderBook::cancel(OrderId id) {
     index_.erase(location);  // last: `location` is used above, so remove it only when done
     return true;
 }
+
+// ---------------- Queries ----------------
 
 std::optional<Price> OrderBook::bestBid() const {
     if (bids_.empty()) {return std::nullopt;}

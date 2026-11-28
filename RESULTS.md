@@ -95,19 +95,21 @@ The prediction was that allocation drove the tail; p99 barely moved, so it was m
 Remaining tail candidates: multi-level sweeps, occasional long best-price scans, cache misses
 in the `unordered_map` index, and OS/WSL noise.
 
-## Summary: morning baseline vs after Optimization 2 (same machine, same session)
+## Summary: morning baseline vs final optimized version (same machine, same session)
 
 Method: commit `e159621` (morning baseline) built in a separate worktree and alternated
-with the Optimization 2 build over four pairs. All runs produced the same 149,661 trades.
+with the final build (reserved index + flat price array + object pool) over four pairs.
+All runs produced the same 149,661 trades.
 
-| Metric     | Baseline (avg of 4) | Opt. 2 (avg of 4) | Change          | Opt. 2 won |
-|------------|---------------------|-------------------|-----------------|------------|
-| Throughput | 2.43 M ops/s        | 5.29 M ops/s      | 2.2x faster     | 4 of 4     |
-| p50        | 282 ns              | 155 ns            | −45%            | 4 of 4     |
-| p99        | 1417 ns             | 1252 ns           | −12%            | 3 of 4     |
-| p99.9      | 8345 ns             | 7893 ns           | ~−5% (noisy)    | 3 of 4     |
-| max        | 22.1 ms             | 1.1 ms            | ~20x lower      | 4 of 4     |
+| Metric     | Baseline (avg of 4) | Final (avg of 4) | Change      | Final won |
+|------------|---------------------|------------------|-------------|-----------|
+| Throughput | 2.81 M ops/s        | 5.97 M ops/s     | 2.1x faster | 4 of 4    |
+| p50        | 265 ns              | 113 ns           | −57%        | 4 of 4    |
+| p90        | 874 ns              | 591 ns           | −32%        | 4 of 4    |
+| p99        | 1440 ns             | 1081 ns          | −25%        | 4 of 4    |
+| p99.9      | 7268 ns             | 4316 ns          | −41%        | 4 of 4    |
+| max        | 21.6 ms             | 1.1 ms           | ~20x lower  | 4 of 4    |
 
-Combined effect of Experiment 1 (reserved index) and Optimization 2 (flat price array).
-Optimization 3 added a further ~39% throughput on top; a final baseline-vs-current
-comparison is still to be run.
+The final version beat the baseline on every metric in every pair. An earlier comparison
+taken while the machine was busier showed noisy tail figures; this calmer run shows the
+tail improvement clearly.

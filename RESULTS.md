@@ -65,24 +65,49 @@ Both produced the same 149,661 trades, so results are identical across implement
 | max        | ~1.0 ms        | ~1.0–2.5 ms    | ~0%    | —       |
 
 Result: the typical operation is clearly faster (level lookup is now one subtraction instead
-of a tree walk), with a moderate throughput gain. The tail is unchanged: it is dominated by
-per-order heap allocation (`std::list` nodes, hash nodes) and scattered memory access, which
-this change does not address. Next: an object pool for orders.
+of a tree walk), with a moderate throughput gain. The tail is unchanged.
 Note: absolute numbers were lower than earlier in the day for both versions (machine state),
 which is why old and new are always compared alternately rather than against older runs.
 
-## Summary so far: morning baseline vs current (same machine, same session)
+## Optimization 3: object pool with an intrusive linked list
+
+Change: `std::list<Order>` replaced by a hand-written doubly linked list whose nodes live in one
+`std::vector<Node>` pool, reserved up front. `prev`/`next` are 32-bit indices into the pool
+(indices stay valid if the vector grows; pointers would not). Freed slots go onto a free list
+and are reused by the next order, so no heap allocation happens per order during trading.
+The order index now maps an order ID straight to its pool slot.
+
+Method: previous version (flat array) vs new, alternated over four pairs. Same 149,661 trades.
+All 27 tests pass, including under AddressSanitizer and UndefinedBehaviorSanitizer.
+
+| Metric     | Old (avg of 4) | New (avg of 4) | Change          | New won |
+|------------|----------------|----------------|-----------------|---------|
+| Throughput | 4.48 M ops/s   | 6.21 M ops/s   | +39%            | 4 of 4  |
+| p50        | 162 ns         | 122 ns         | −25%            | 4 of 4  |
+| p99        | 1286 ns        | 1254 ns        | ~−2%            | 2 of 4  |
+| p99.9      | 5853 ns        | 4828 ns        | ~−18% (noisy)   | 3 of 4  |
+| max        | 0.7–1.4 ms     | 0.2–3.8 ms     | no clear change | —       |
+
+Result: the largest gain after Experiment 1. Throughput was also far more consistent
+(6.1–6.4 M ops/s across all four runs vs 3.8–5.1 M for the old version): removing malloc/free
+from the hot path removed a major source of run-to-run variation.
+The prediction was that allocation drove the tail; p99 barely moved, so it was mostly wrong.
+Remaining tail candidates: multi-level sweeps, occasional long best-price scans, cache misses
+in the `unordered_map` index, and OS/WSL noise.
+
+## Summary: morning baseline vs after Optimization 2 (same machine, same session)
 
 Method: commit `e159621` (morning baseline) built in a separate worktree and alternated
-with the current build over four pairs. All runs produced the same 149,661 trades.
+with the Optimization 2 build over four pairs. All runs produced the same 149,661 trades.
 
-| Metric     | Baseline (avg of 4) | Current (avg of 4) | Change          | Current won |
-|------------|---------------------|--------------------|-----------------|-------------|
-| Throughput | 2.43 M ops/s        | 5.29 M ops/s       | 2.2x faster     | 4 of 4      |
-| p50        | 282 ns              | 155 ns             | −45%            | 4 of 4      |
-| p99        | 1417 ns             | 1252 ns            | −12%            | 3 of 4      |
-| p99.9      | 8345 ns             | 7893 ns            | ~−5% (noisy)    | 3 of 4      |
-| max        | 22.1 ms             | 1.1 ms             | ~20x lower      | 4 of 4      |
+| Metric     | Baseline (avg of 4) | Opt. 2 (avg of 4) | Change          | Opt. 2 won |
+|------------|---------------------|-------------------|-----------------|------------|
+| Throughput | 2.43 M ops/s        | 5.29 M ops/s      | 2.2x faster     | 4 of 4     |
+| p50        | 282 ns              | 155 ns            | −45%            | 4 of 4     |
+| p99        | 1417 ns             | 1252 ns           | −12%            | 3 of 4     |
+| p99.9      | 8345 ns             | 7893 ns           | ~−5% (noisy)    | 3 of 4     |
+| max        | 22.1 ms             | 1.1 ms            | ~20x lower      | 4 of 4     |
 
 Combined effect of Experiment 1 (reserved index) and Optimization 2 (flat price array).
-p99.9 average is skewed by one noisy pair; in the other three, current was ~15–30% lower.
+Optimization 3 added a further ~39% throughput on top; a final baseline-vs-current
+comparison is still to be run.

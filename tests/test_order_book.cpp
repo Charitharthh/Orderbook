@@ -347,3 +347,21 @@ TEST(BestPrice, EmptyingWholeSideClearsBest) {
 
     EXPECT_FALSE(book.bestBid().has_value());
 }
+
+// ---------------- Node pool tests ----------------
+
+TEST(Pool, ReusedSlotIsNotReachableByOldId) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 5});
+    EXPECT_TRUE(book.cancel(1));                   // slot for order 1 goes to the free list
+
+    book.addLimitOrder({2, Side::Buy, 95, 7});     // likely reuses order 1's slot
+
+    EXPECT_FALSE(book.cancel(1));                  // old ID must not reach the new order
+    EXPECT_EQ(book.volumeAt(Side::Buy, 95), 7);    // order 2 untouched
+    EXPECT_EQ(book.bestBid(), 95);
+    EXPECT_FALSE(book.bestAsk().has_value());
+
+    EXPECT_TRUE(book.cancel(2));                   // and the new order is cancellable by its own ID
+    EXPECT_FALSE(book.bestBid().has_value());
+}

@@ -7,6 +7,7 @@
 #include <optional>
 #include <unordered_map>
 #include <vector>
+#include <cstddef>
 
 #include "orderbook/order.h"
 
@@ -14,6 +15,13 @@ namespace orderbook {
 
 class OrderBook {
 public:
+
+    // expectedOrders: optional capacity hint. Reserving space in the order index
+    // up front avoids rehashing (rebuilding the whole table) in the middle of trading.
+    explicit OrderBook(std::size_t expectedOrders = 0) {
+        index_.reserve(expectedOrders);
+    }
+
     // Match the incoming limit order against the opposite side.
     // Any unfilled remainder rests in the book.
     // Returns the trades that happened, in the order they happened.

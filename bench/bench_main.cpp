@@ -1,3 +1,4 @@
+#include <algorithm>  // std::sort
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -53,34 +54,69 @@ std::vector<Op> generateOps(std::size_t count, std::uint64_t seed) {
     return ops;
 }
 
+// Run one operation against the book; returns the number of trades it caused.
+static std::size_t runOp(OrderBook& book, const Op& op) {
+    switch (op.type) {
+        case OpType::Limit:
+            return book.addLimitOrder(op.order).size();
+        case OpType::Market:
+            return book.addMarketOrder(op.order.id, op.order.side, op.order.quantity).size();
+        case OpType::Cancel:
+            book.cancel(op.cancelId);
+            return 0;
+    }
+    return 0;
+}
+
+// Value at the given percentile (0-100) of an already sorted vector.
+static long long percentile(const std::vector<long long>& sorted, double p) {
+    std::size_t idx = static_cast<std::size_t>(p / 100.0 * (sorted.size() - 1));
+    return sorted[idx];
+}
+
 int main() {
     const std::size_t N = 1'000'000;
     std::vector<Op> ops = generateOps(N, 42);
 
-    OrderBook book;
-    std::size_t tradeCount = 0;  // using the results stops the compiler skipping the work
+    // ---- Pass 1: throughput (one timer around the whole loop) ----
+    {
+        OrderBook book;
+        std::size_t tradeCount = 0;
 
-    auto start = std::chrono::steady_clock::now();
-
-    for (const Op& op : ops) {
-        switch (op.type) {
-            case OpType::Limit:
-                tradeCount += book.addLimitOrder(op.order).size();
-                break;
-            case OpType::Market:
-                tradeCount += book.addMarketOrder(op.order.id, op.order.side, op.order.quantity).size();
-                break;
-            case OpType::Cancel:
-                book.cancel(op.cancelId);
-                break;
+        auto start = std::chrono::steady_clock::now();
+        for (const Op& op : ops) {
+            tradeCount += runOp(book, op);
         }
+        auto end = std::chrono::steady_clock::now();
+
+        double seconds = std::chrono::duration<double>(end - start).count();
+        std::cout << "Operations: " << N << "\n";
+        std::cout << "Trades:     " << tradeCount << "\n";
+        std::cout << "Time:       " << seconds << " s\n";
+        std::cout << "Throughput: " << (N / seconds) / 1e6 << " million ops/sec\n\n";
     }
 
-    auto end = std::chrono::steady_clock::now();
-    double seconds = std::chrono::duration<double>(end - start).count();
+    // ---- Pass 2: latency (a timer around every single operation) ----
+    {
+        OrderBook book;  // fresh book: same starting state as pass 1
+        std::vector<long long> latencies;
+        latencies.reserve(N);
+        std::size_t tradeCount = 0;
 
-    std::cout << "Operations: " << N << "\n";
-    std::cout << "Trades:     " << tradeCount << "\n";
-    std::cout << "Time:       " << seconds << " s\n";
-    std::cout << "Throughput: " << (N / seconds) / 1e6 << " million ops/sec\n";
+        for (const Op& op : ops) {
+            auto t0 = std::chrono::steady_clock::now();
+            tradeCount += runOp(book, op);
+            auto t1 = std::chrono::steady_clock::now();
+            latencies.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+        }
+
+        std::sort(latencies.begin(), latencies.end());
+
+        std::cout << "Latency per operation (ns), " << tradeCount << " trades:\n";
+        std::cout << "  p50   (median): " << percentile(latencies, 50.0) << "\n";
+        std::cout << "  p90           : " << percentile(latencies, 90.0) << "\n";
+        std::cout << "  p99           : " << percentile(latencies, 99.0) << "\n";
+        std::cout << "  p99.9         : " << percentile(latencies, 99.9) << "\n";
+        std::cout << "  max           : " << latencies.back() << "\n";
+    }
 }

@@ -80,7 +80,7 @@ int main() {
 
     // ---- Pass 1: throughput (one timer around the whole loop) ----
     {
-        OrderBook book(N);
+        OrderBook book(9900, 10100, N);
         std::size_t tradeCount = 0;
 
         auto start = std::chrono::steady_clock::now();
@@ -98,7 +98,7 @@ int main() {
 
     // ---- Pass 2: latency (a timer around every single operation) ----
     {
-        OrderBook book(N);  // fresh book: same starting state as pass 1
+        OrderBook book(9900, 10100, N);  // fresh book: same starting state as pass 1
         std::vector<long long> latencies;
         latencies.reserve(N);
         std::size_t tradeCount = 0;

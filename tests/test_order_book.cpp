@@ -278,3 +278,72 @@ TEST(Market, SellSweepsBids) {
     EXPECT_EQ(book.volumeAt(Side::Buy, 90), 1);  // order 2 has 1 left
     EXPECT_FALSE(book.bestAsk().has_value());    // nothing rested on the sell side
 }
+
+// ---------------- Flat-array book tests ----------------
+
+TEST(Range, LimitOutsideRangeThrows) {
+    OrderBook book(100, 200);
+
+    EXPECT_THROW(book.addLimitOrder({1, Side::Buy, 99, 5}), std::invalid_argument);
+    EXPECT_THROW(book.addLimitOrder({2, Side::Sell, 201, 5}), std::invalid_argument);
+    EXPECT_FALSE(book.bestBid().has_value());  // rejected orders leave no trace
+    EXPECT_FALSE(book.bestAsk().has_value());
+}
+
+TEST(Range, EdgesOfRangeAreAccepted) {
+    OrderBook book(100, 200);
+
+    book.addLimitOrder({1, Side::Buy, 100, 5});   // lowest valid price
+    book.addLimitOrder({2, Side::Sell, 200, 5});  // highest valid price
+
+    EXPECT_EQ(book.bestBid(), 100);
+    EXPECT_EQ(book.bestAsk(), 200);
+}
+
+TEST(BestPrice, CancelBestAskMovesToNextLevel) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 101, 5});
+    book.addLimitOrder({2, Side::Sell, 105, 5});  // gap of several empty ticks
+
+    EXPECT_TRUE(book.cancel(1));
+
+    EXPECT_EQ(book.bestAsk(), 105);  // skipped the empty 102-104 slots
+}
+
+TEST(BestPrice, CancelNonBestLevelKeepsBest) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Buy, 100, 5});
+    book.addLimitOrder({2, Side::Buy, 95, 5});
+
+    EXPECT_TRUE(book.cancel(2));  // a deeper level, not the best
+
+    EXPECT_EQ(book.bestBid(), 100);
+}
+
+TEST(BestPrice, FillThroughLevelsUpdatesBest) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Buy, 100, 2});
+    book.addLimitOrder({2, Side::Buy, 97, 2});
+    book.addLimitOrder({3, Side::Buy, 94, 2});
+
+    book.addLimitOrder({4, Side::Sell, 97, 4});  // takes the 100 and 97 levels
+
+    EXPECT_EQ(book.bestBid(), 94);
+}
+
+TEST(BestPrice, NewBetterOrderBecomesBest) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Sell, 105, 5});
+    book.addLimitOrder({2, Side::Sell, 103, 5});  // better (lower) ask
+
+    EXPECT_EQ(book.bestAsk(), 103);
+}
+
+TEST(BestPrice, EmptyingWholeSideClearsBest) {
+    OrderBook book;
+    book.addLimitOrder({1, Side::Buy, 100, 3});
+
+    book.addMarketOrder(2, Side::Sell, 3);  // consumes the only bid
+
+    EXPECT_FALSE(book.bestBid().has_value());
+}

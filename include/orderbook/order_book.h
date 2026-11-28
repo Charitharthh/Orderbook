@@ -1,13 +1,11 @@
 #pragma once
 
-#include <functional>  // std::greater
-#include <limits>      // std::numeric_limits
+#include <cstddef>      // std::size_t
 #include <list>
-#include <map>
 #include <optional>
+#include <stdexcept>    // std::invalid_argument
 #include <unordered_map>
 #include <vector>
-#include <cstddef>
 
 #include "orderbook/order.h"
 
@@ -15,51 +13,57 @@ namespace orderbook {
 
 class OrderBook {
 public:
+    // Prices must lie in [minPrice, maxPrice]. Each side gets one array slot per tick in that range.
+    // expectedOrders: capacity hint; reserving the index up front avoids rehashing mid-trading.
+    explicit OrderBook(Price minPrice = 0, Price maxPrice = 20000, std::size_t expectedOrders = 0);
 
-    // expectedOrders: optional capacity hint. Reserving space in the order index
-    // up front avoids rehashing (rebuilding the whole table) in the middle of trading.
-    explicit OrderBook(std::size_t expectedOrders = 0) {
-        index_.reserve(expectedOrders);
-    }
-
-    // Match the incoming limit order against the opposite side.
-    // Any unfilled remainder rests in the book.
-    // Returns the trades that happened, in the order they happened.
+    // Match the incoming limit order against the opposite side; any remainder rests.
+    // Throws std::invalid_argument if the price is outside [minPrice, maxPrice].
     std::vector<Trade> addLimitOrder(const Order& order);
 
-    // Match immediately at any price. Any unfilled remainder is discarded, never rested.
+    // Match immediately at any price in range. Any unfilled remainder is discarded, never rested.
     std::vector<Trade> addMarketOrder(OrderId id, Side side, Quantity quantity);
 
-    // Remove a resting order by ID. Returns true if it was found and removed,
-    // false if no such order is resting (already filled, cancelled, or never existed).
+    // Remove a resting order by ID. Returns false if it isn't resting.
     bool cancel(OrderId id);
 
-    // Read-only queries (const: they never change the book).
-    std::optional<Price> bestBid() const;  // empty if there are no bids
-    std::optional<Price> bestAsk() const;  // empty if there are no asks
-    Quantity volumeAt(Side side, Price price) const;  // total units resting at that price
+    // Read-only queries.
+    std::optional<Price> bestBid() const;
+    std::optional<Price> bestAsk() const;
+    Quantity volumeAt(Side side, Price price) const;
 
 private:
-    // Shared matching loop. restRemainder = true for limit orders, false for market orders.
+    using Level = std::list<Order>;  // FIFO queue of orders at one price
+
+    static constexpr std::ptrdiff_t kNone = -1;  // "no level": that side of the book is empty
+
     std::vector<Trade> match(const Order& order, bool restRemainder);
 
-    // One price level = a FIFO queue of orders (oldest at the front).
-    using Level = std::list<Order>;
+    // Helpers for the array layout.
+    std::ptrdiff_t toIndex(Price price) const { return static_cast<std::ptrdiff_t>(price - minPrice_); }
+    Price toPrice(std::ptrdiff_t idx) const { return minPrice_ + static_cast<Price>(idx); }
+    bool inRange(Price price) const { return price >= minPrice_ && price <= maxPrice_; }
 
-    // Bids: highest price first, so begin() is the best bid.
-    std::map<Price, Level, std::greater<Price>> bids_;
+    // After the best level empties, scan outward to the next non-empty level (or kNone).
+    void refreshBestBid();
+    void refreshBestAsk();
 
-    // Asks: lowest price first (the default), so begin() is the best ask.
-    std::map<Price, Level> asks_;
+    Price minPrice_;
+    Price maxPrice_;
 
-    // Where a resting order lives, so cancel can find it in O(1).
+    // One slot per tick: bids_[toIndex(p)] holds all resting buys at price p.
+    // Sized once in the constructor and never resized, so list iterators into it stay valid.
+    std::vector<Level> bids_;
+    std::vector<Level> asks_;
+
+    std::ptrdiff_t bestBidIdx_ = kNone;  // index of highest non-empty bid level
+    std::ptrdiff_t bestAskIdx_ = kNone;  // index of lowest non-empty ask level
+
     struct OrderLocation {
         Side side;
         Price price;
-        Level::iterator it;  // stays valid: std::list never moves its elements
+        Level::iterator it;
     };
-
-    // Every resting order's ID -> its location. Must be kept in sync with bids_/asks_.
     std::unordered_map<OrderId, OrderLocation> index_;
 };
 

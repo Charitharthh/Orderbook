@@ -45,3 +45,44 @@ Result: ~65% higher throughput, ~35% lower median, ~45% lower p99.9, and the rec
 Likely reasons: (1) the ~19 incremental rehashes together cost a large share of total runtime,
 not just one spike; (2) a larger bucket table means fewer collisions on every index lookup/insert.
 Trade-off: memory reserved up front in exchange for speed and predictable worst-case latency.
+
+## Optimization 2: flat price array instead of std::map
+
+Change: each side is a `std::vector<Level>` with one slot per tick in a fixed range
+(`index = price - minPrice`). Best bid/ask are tracked as indices; when the best level
+empties, the book scans outward to the next non-empty slot. Prices outside the range are
+rejected (`std::invalid_argument`). Benchmark book range: 9900–10100.
+
+Method: previous version (map + reserved index) vs new, alternated over four pairs.
+Both produced the same 149,661 trades, so results are identical across implementations.
+
+| Metric     | Old (avg of 4) | New (avg of 4) | Change | New won |
+|------------|----------------|----------------|--------|---------|
+| Throughput | 4.37 M ops/s   | 4.92 M ops/s   | +13%   | 3 of 4  |
+| p50        | 184 ns         | 131 ns         | −29%   | 4 of 4  |
+| p99        | 1275 ns        | 1161 ns        | −9%    | 3 of 4  |
+| p99.9      | 5667 ns        | 5827 ns        | ~0%    | 2 of 4  |
+| max        | ~1.0 ms        | ~1.0–2.5 ms    | ~0%    | —       |
+
+Result: the typical operation is clearly faster (level lookup is now one subtraction instead
+of a tree walk), with a moderate throughput gain. The tail is unchanged: it is dominated by
+per-order heap allocation (`std::list` nodes, hash nodes) and scattered memory access, which
+this change does not address. Next: an object pool for orders.
+Note: absolute numbers were lower than earlier in the day for both versions (machine state),
+which is why old and new are always compared alternately rather than against older runs.
+
+## Summary so far: morning baseline vs current (same machine, same session)
+
+Method: commit `e159621` (morning baseline) built in a separate worktree and alternated
+with the current build over four pairs. All runs produced the same 149,661 trades.
+
+| Metric     | Baseline (avg of 4) | Current (avg of 4) | Change          | Current won |
+|------------|---------------------|--------------------|-----------------|-------------|
+| Throughput | 2.43 M ops/s        | 5.29 M ops/s       | 2.2x faster     | 4 of 4      |
+| p50        | 282 ns              | 155 ns             | −45%            | 4 of 4      |
+| p99        | 1417 ns             | 1252 ns            | −12%            | 3 of 4      |
+| p99.9      | 8345 ns             | 7893 ns            | ~−5% (noisy)    | 3 of 4      |
+| max        | 22.1 ms             | 1.1 ms             | ~20x lower      | 4 of 4      |
+
+Combined effect of Experiment 1 (reserved index) and Optimization 2 (flat price array).
+p99.9 average is skewed by one noisy pair; in the other three, current was ~15–30% lower.

@@ -2,41 +2,51 @@
 
 #include <algorithm>  // std::min
 #include <iterator>   // std::prev
-#include <limits>     // std::numeric_limits
 
 namespace orderbook {
+
+// ---------------- Construction ----------------
+
+OrderBook::OrderBook(Price minPrice, Price maxPrice, std::size_t expectedOrders)
+    : minPrice_(minPrice), maxPrice_(maxPrice) {
+    if (maxPrice < minPrice) {
+        throw std::invalid_argument("OrderBook: maxPrice must be >= minPrice");
+    }
+    const auto slots = static_cast<std::size_t>(maxPrice - minPrice + 1);  // inclusive range
+    bids_.resize(slots);
+    asks_.resize(slots);
+    index_.reserve(expectedOrders);
+}
 
 // ---------------- Public order entry ----------------
 
 std::vector<Trade> OrderBook::addLimitOrder(const Order& order) {
+    if (!inRange(order.price)) {
+        throw std::invalid_argument("OrderBook: limit price outside book range");
+    }
     return match(order, true);  // leftover rests in the book
 }
 
 std::vector<Trade> OrderBook::addMarketOrder(OrderId id, Side side, Quantity quantity) {
-    // An extreme price means the price check in match() never stops the order:
-    // no ask is above max(), and no bid is below min() (prices can be negative).
-    Price extreme = (side == Side::Buy) ? std::numeric_limits<Price>::max()
-                                        : std::numeric_limits<Price>::min();
-
+    // The edge of the range is "any price": every level in the array passes the check.
+    Price extreme = (side == Side::Buy) ? maxPrice_ : minPrice_;
     return match(Order{id, side, extreme, quantity}, false);  // leftover discarded
 }
 
 // ---------------- Shared matching loop ----------------
 
 std::vector<Trade> OrderBook::match(const Order& order, bool restRemainder) {
-    if (order.side == Side::Buy) {
-        std::vector<Trade> trades;
-        Quantity remaining = order.quantity;
+    std::vector<Trade> trades;
+    Quantity remaining = order.quantity;
 
+    if (order.side == Side::Buy) {
         // Walk ask levels from the best (lowest) price upward.
-        while (remaining > 0 && !asks_.empty()) {
-            auto it = asks_.begin();
-            Price levelPrice = it->first;
+        while (remaining > 0 && bestAskIdx_ != kNone) {
+            Price levelPrice = toPrice(bestAskIdx_);
             if (levelPrice > order.price) {break;}  // too expensive for this buyer
 
-            Level& level = it->second;  // reference: we modify the real list
+            Level& level = asks_[bestAskIdx_];
 
-            // Fill against the oldest order at this level, one at a time.
             while (remaining > 0 && !level.empty()) {
                 Order& maker = level.front();
                 Quantity fill = std::min(remaining, maker.quantity);
@@ -52,30 +62,29 @@ std::vector<Trade> OrderBook::match(const Order& order, bool restRemainder) {
             }
 
             if (level.empty()) {
-                asks_.erase(it);
+                refreshBestAsk();  // move best ask to the next non-empty level
             }
         }
 
         // Limit orders rest any unfilled part at the back of its price level.
         if (restRemainder && remaining > 0) {
-            Level& level = bids_[order.price];  // one lookup; creates the level if missing
+            std::ptrdiff_t idx = toIndex(order.price);
+            Level& level = bids_[idx];
             level.push_back(Order{order.id, Side::Buy, order.price, remaining});
             index_[order.id] = OrderLocation{Side::Buy, order.price, std::prev(level.end())};
-        }
 
-        return trades;
+            if (bestBidIdx_ == kNone || idx > bestBidIdx_) {
+                bestBidIdx_ = idx;  // new best bid (higher index = higher price)
+            }
+        }
     }
     else {
-        std::vector<Trade> trades;
-        Quantity remaining = order.quantity;
-
         // Walk bid levels from the best (highest) price downward.
-        while (remaining > 0 && !bids_.empty()) {
-            auto it = bids_.begin();
-            Price levelPrice = it->first;
+        while (remaining > 0 && bestBidIdx_ != kNone) {
+            Price levelPrice = toPrice(bestBidIdx_);
             if (levelPrice < order.price) {break;}  // too cheap for this seller
 
-            Level& level = it->second;
+            Level& level = bids_[bestBidIdx_];
 
             while (remaining > 0 && !level.empty()) {
                 Order& maker = level.front();
@@ -92,81 +101,99 @@ std::vector<Trade> OrderBook::match(const Order& order, bool restRemainder) {
             }
 
             if (level.empty()) {
-                bids_.erase(it);
+                refreshBestBid();
             }
         }
 
         if (restRemainder && remaining > 0) {
-            Level& level = asks_[order.price];
+            std::ptrdiff_t idx = toIndex(order.price);
+            Level& level = asks_[idx];
             level.push_back(Order{order.id, Side::Sell, order.price, remaining});
             index_[order.id] = OrderLocation{Side::Sell, order.price, std::prev(level.end())};
-        }
 
-        return trades;
+            if (bestAskIdx_ == kNone || idx < bestAskIdx_) {
+                bestAskIdx_ = idx;  // new best ask (lower index = lower price)
+            }
+        }
     }
+
+    return trades;
+}
+
+// ---------------- Best-price maintenance ----------------
+
+// Called when the best ask level has just emptied: scan upward for the next non-empty level.
+void OrderBook::refreshBestAsk() {
+    const auto n = static_cast<std::ptrdiff_t>(asks_.size());
+    for (std::ptrdiff_t i = bestAskIdx_ + 1; i < n; ++i) {
+        if (!asks_[i].empty()) {
+            bestAskIdx_ = i;
+            return;
+        }
+    }
+    bestAskIdx_ = kNone;  // no asks left at all
+}
+
+// Called when the best bid level has just emptied: scan downward for the next non-empty level.
+void OrderBook::refreshBestBid() {
+    for (std::ptrdiff_t i = bestBidIdx_ - 1; i >= 0; --i) {
+        if (!bids_[i].empty()) {
+            bestBidIdx_ = i;
+            return;
+        }
+    }
+    bestBidIdx_ = kNone;  // no bids left at all
 }
 
 // ---------------- Cancel ----------------
 
 bool OrderBook::cancel(OrderId id) {
     auto location = index_.find(id);
-    if (location == index_.end()) {return false;}  // not resting: already filled, cancelled, or unknown
+    if (location == index_.end()) {return false;}  // not resting: filled, cancelled, or unknown
 
-    if (location->second.side == Side::Buy) {
-        auto levelIt = bids_.find(location->second.price);
-        Level& level = levelIt->second;
-        level.erase(location->second.it);  // O(1): we already know exactly where it is
+    const OrderLocation& loc = location->second;
+    std::ptrdiff_t idx = toIndex(loc.price);
 
-        if (level.empty()) {
-            bids_.erase(levelIt);  // drop the empty price level
+    if (loc.side == Side::Buy) {
+        Level& level = bids_[idx];   // direct index: no tree walk
+        level.erase(loc.it);
+        if (level.empty() && idx == bestBidIdx_) {
+            refreshBestBid();        // only matters if we emptied the best level
         }
     }
     else {
-        auto levelIt = asks_.find(location->second.price);
-        Level& level = levelIt->second;
-        level.erase(location->second.it);
-
-        if (level.empty()) {
-            asks_.erase(levelIt);
+        Level& level = asks_[idx];
+        level.erase(loc.it);
+        if (level.empty() && idx == bestAskIdx_) {
+            refreshBestAsk();
         }
     }
 
-    index_.erase(location);  // last: `location` is used above, so remove it only when done
+    index_.erase(location);  // last: `loc` refers into this entry
     return true;
 }
 
 // ---------------- Queries ----------------
 
 std::optional<Price> OrderBook::bestBid() const {
-    if (bids_.empty()) {return std::nullopt;}
-    return bids_.begin()->first;
+    if (bestBidIdx_ == kNone) {return std::nullopt;}
+    return toPrice(bestBidIdx_);
 }
 
 std::optional<Price> OrderBook::bestAsk() const {
-    if (asks_.empty()) {return std::nullopt;}
-    return asks_.begin()->first;
+    if (bestAskIdx_ == kNone) {return std::nullopt;}
+    return toPrice(bestAskIdx_);
 }
 
 Quantity OrderBook::volumeAt(Side side, Price price) const {
-    Quantity x = 0;
-    if (side == Side::Buy) {
-        auto it = bids_.find(price);
-        if (it == bids_.end()) {return 0;}
+    if (!inRange(price)) {return 0;}
 
-        for (const Order &o : it->second) {
-            x += o.quantity;
-        }
+    const Level& level = (side == Side::Buy) ? bids_[toIndex(price)] : asks_[toIndex(price)];
+    Quantity total = 0;
+    for (const Order& o : level) {
+        total += o.quantity;
     }
-    else {
-        auto it = asks_.find(price);
-        if (it == asks_.end()) {return 0;}
-
-        for (const Order &o : it->second) {
-            x += o.quantity;
-        }
-    }
-
-    return x;
+    return total;
 }
 
 }  // namespace orderbook

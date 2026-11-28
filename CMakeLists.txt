@@ -33,5 +33,9 @@ enable_testing()
 add_executable(unit_tests tests/test_basic.cpp tests/test_order_book.cpp)
 target_link_libraries(unit_tests PRIVATE orderbook_lib GTest::gtest_main)
 
+# Benchmark program
+add_executable(bench bench/bench_main.cpp)
+target_link_libraries(bench PRIVATE orderbook_lib)
+
 include(GoogleTest)
 gtest_discover_tests(unit_tests)

@@ -1,4 +1,4 @@
-#include <algorithm>  // std::clamp
+#include <algorithm>  // std::clamp, std::min
 #include <cmath>      // std::lround
 #include <cstdint>
 #include <deque>
@@ -6,6 +6,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <string>     // std::stod
 #include <unordered_map>
 #include <utility>    // std::pair
 #include <vector>
@@ -63,7 +64,7 @@ std::optional<Side> onTrade(const Trade& t, const std::unordered_map<OrderId, Si
 
 // ---------------- Simulation ----------------
 
-int main() {
+int main(int argc, char* argv[]) {
     // ---- Parameters ----
     const int kSteps = 10'000;
     const double kArrivalRate = 3.0;   // average noise orders per step (Poisson)
@@ -72,14 +73,31 @@ int main() {
     const Price kMaxPrice = 11000;
     const Quantity kQuoteSize = 5;     // units on each side of the maker's quotes
 
-    // ---- Randomness (fixed seed: reproducible runs) ----
-    std::mt19937_64 rng(42);
+    // Informed traders: each step, with probability kInformedProb, one trader sees the
+    // true price kLookahead steps ahead and trades towards it.
+    const double kInformedProb = (argc > 1) ? std::stod(argv[1]) : 0.0;
+    const int kLookahead = 10;
+    const Quantity kInformedSize = 5;
+    const int kMarkoutHorizon = 10;    // judge each maker trade by the true price this many steps later
+
+    // ---- Randomness (fixed seeds: reproducible runs) ----
+    std::mt19937_64 priceRng(7);   // its own generator: the price path never depends on the traders
+    std::mt19937_64 rng(42);       // everything else
     std::uniform_int_distribution<int> coin(0, 1);
     std::poisson_distribution<int> arrivals(kArrivalRate);
     std::uniform_int_distribution<int> percent(0, 99);
     std::uniform_int_distribution<Price> buyOffset(-10, 2);
     std::uniform_int_distribution<Price> sellOffset(-2, 10);
     std::uniform_int_distribution<Quantity> qty(1, 10);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+
+    // ---- True price path, generated in full up front (informed traders need the future) ----
+    std::vector<Price> truePath(kSteps);
+    Price p = 10000;
+    for (int s = 0; s < kSteps; ++s) {
+        p += coin(priceRng) ? 1 : -1;
+        truePath[s] = p;
+    }
 
     // ---- State ----
     OrderBook book(kMinPrice, kMaxPrice, 100'000);
@@ -88,6 +106,11 @@ int main() {
     OrderId nextId = 1;
     std::deque<std::pair<int, OrderId>> expiries;
     std::size_t tradeCount = 0;
+    std::size_t informedOrders = 0;
+    Quantity informedVolume = 0;       // units informed traders traded in total
+    Quantity informedVsMaker = 0;      // of those, units traded against the market maker
+    std::int64_t markoutInformed = 0;  // maker's markout on trades against informed traders
+    std::int64_t markoutOther = 0;     // maker's markout on all its other trades
 
     MakerState mm;
     std::unordered_map<OrderId, Side> mmOrders;  // the maker's live quote IDs -> side
@@ -100,19 +123,33 @@ int main() {
     int step = 0;  // shared with the trade logger below
 
     // Every trade goes through here: count it, let the maker account for it, log the maker's trades.
-    auto handle = [&](const std::vector<Trade>& trades) {
+    // fromInformed = true when these trades came from an informed trader's order.
+    auto handle = [&](const std::vector<Trade>& trades, bool fromInformed = false) {
         for (const Trade& t : trades) {
-            if (auto side = onTrade(t, mmOrders, mm)) {
+            auto side = onTrade(t, mmOrders, mm);
+            if (side) {
                 tradesCsv << step << ',' << (*side == Side::Buy ? "buy" : "sell") << ','
                           << t.price << ',' << t.quantity << '\n';
+
+                // Markout: was this a good trade, judged by the true price a little later?
+                Price later = truePath[std::min(step + kMarkoutHorizon, kSteps - 1)];
+                std::int64_t markout = (*side == Side::Buy)
+                                           ? (later - t.price) * t.quantity   // bought: good if price rose
+                                           : (t.price - later) * t.quantity;  // sold: good if price fell
+                if (fromInformed) {markoutInformed += markout;}
+                else              {markoutOther += markout;}
+            }
+            if (fromInformed) {
+                informedVolume += t.quantity;
+                if (side) {informedVsMaker += t.quantity;}  // the maker was the other side
             }
             ++tradeCount;
         }
     };
 
     for (step = 0; step < kSteps; ++step) {
-        // 1. True price: random walk.
-        truePrice += coin(rng) ? 1 : -1;
+        // 1. True price: read from the pre-generated path.
+        truePrice = truePath[step];
 
         // 2. Expire old noise orders.
         while (!expiries.empty() && expiries.front().first <= step) {
@@ -163,7 +200,21 @@ int main() {
             }
         }
 
-        // 6. Log this step.
+        // 6. Informed trader: sees the future true price and trades towards it.
+        if (unit(rng) < kInformedProb) {
+            Price future = truePath[std::min(step + kLookahead, kSteps - 1)];
+            auto bid = book.bestBid();
+            auto ask = book.bestAsk();
+            if (ask && future > *ask) {          // price will rise above what sellers ask: buy now
+                handle(book.addMarketOrder(nextId++, Side::Buy, kInformedSize), true);
+                ++informedOrders;
+            } else if (bid && future < *bid) {   // price will fall below what buyers bid: sell now
+                handle(book.addMarketOrder(nextId++, Side::Sell, kInformedSize), true);
+                ++informedOrders;
+            }
+        }
+
+        // 7. Log this step.
         std::int64_t stepPnl = mm.cash + mm.inventory * truePrice;
         stepsCsv << step << ',' << truePrice << ',' << lastMid << ','
                  << mm.inventory << ',' << mm.cash << ',' << stepPnl << '\n';
@@ -178,9 +229,18 @@ int main() {
     }
 
     std::int64_t pnl = mm.cash + mm.inventory * truePrice;
-    std::cout << "final: true " << truePrice
+    std::cout << "final: informed prob " << kInformedProb
+              << ", informed orders " << informedOrders
+              << ", true " << truePrice
               << ", inventory " << mm.inventory
-              << ", cash " << mm.cash
               << ", PnL " << pnl << " ticks"
               << ", trades " << tradeCount << "\n";
+    if (informedVolume > 0) {
+        std::cout << "informed volume " << informedVolume
+                  << ", against maker " << informedVsMaker
+                  << " (" << 100.0 * static_cast<double>(informedVsMaker) / static_cast<double>(informedVolume)
+                  << "%)\n";
+    }
+    std::cout << "markout: vs informed " << markoutInformed
+              << ", vs others " << markoutOther << "\n";
 }

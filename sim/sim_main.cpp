@@ -2,6 +2,7 @@
 #include <cmath>      // std::lround
 #include <cstdint>
 #include <deque>
+#include <fstream>    // std::ofstream
 #include <iostream>
 #include <optional>
 #include <random>
@@ -41,12 +42,12 @@ struct MakerState {
 };
 
 // Update the maker if it was on either side of this trade.
-// mmOrders: the maker's live order IDs and the side of each.
-void onTrade(const Trade& t, const std::unordered_map<OrderId, Side>& mmOrders, MakerState& mm) {
+// Returns the side the maker traded on, or nothing if it wasn't involved.
+std::optional<Side> onTrade(const Trade& t, const std::unordered_map<OrderId, Side>& mmOrders, MakerState& mm) {
     auto it = mmOrders.find(t.takerId);      // were we the taker?
     if (it == mmOrders.end()) {
         it = mmOrders.find(t.makerId);       // or the resting maker?
-        if (it == mmOrders.end()) {return;}  // neither: noise vs noise
+        if (it == mmOrders.end()) {return std::nullopt;}  // neither: noise vs noise
     }
 
     const std::int64_t value = t.price * t.quantity;
@@ -57,6 +58,7 @@ void onTrade(const Trade& t, const std::unordered_map<OrderId, Side>& mmOrders, 
         mm.inventory -= t.quantity;
         mm.cash += value;
     }
+    return it->second;
 }
 
 // ---------------- Simulation ----------------
@@ -90,15 +92,25 @@ int main() {
     MakerState mm;
     std::unordered_map<OrderId, Side> mmOrders;  // the maker's live quote IDs -> side
 
-    // Every trade goes through here: count it and let the maker account for it.
+    // ---- Output files (overwritten each run) ----
+    std::ofstream stepsCsv("results/steps.csv");
+    std::ofstream tradesCsv("results/trades.csv");
+    stepsCsv << "step,true_price,mid,inventory,cash,pnl\n";
+    tradesCsv << "step,side,price,quantity\n";
+    int step = 0;  // shared with the trade logger below
+
+    // Every trade goes through here: count it, let the maker account for it, log the maker's trades.
     auto handle = [&](const std::vector<Trade>& trades) {
         for (const Trade& t : trades) {
-            onTrade(t, mmOrders, mm);
+            if (auto side = onTrade(t, mmOrders, mm)) {
+                tradesCsv << step << ',' << (*side == Side::Buy ? "buy" : "sell") << ','
+                          << t.price << ',' << t.quantity << '\n';
+            }
             ++tradeCount;
         }
     };
 
-    for (int step = 0; step < kSteps; ++step) {
+    for (step = 0; step < kSteps; ++step) {
         // 1. True price: random walk.
         truePrice += coin(rng) ? 1 : -1;
 
@@ -151,13 +163,17 @@ int main() {
             }
         }
 
+        // 6. Log this step.
+        std::int64_t stepPnl = mm.cash + mm.inventory * truePrice;
+        stepsCsv << step << ',' << truePrice << ',' << lastMid << ','
+                 << mm.inventory << ',' << mm.cash << ',' << stepPnl << '\n';
+
         if (step % 1000 == 0) {
-            std::int64_t pnl = mm.cash + mm.inventory * truePrice;
             std::cout << "step " << step
                       << "  true " << truePrice
                       << "  mid " << lastMid
                       << "  inv " << mm.inventory
-                      << "  pnl " << pnl << "\n";
+                      << "  pnl " << stepPnl << "\n";
         }
     }
 

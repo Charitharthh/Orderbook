@@ -37,5 +37,9 @@ target_link_libraries(unit_tests PRIVATE orderbook_lib GTest::gtest_main)
 add_executable(bench bench/bench_main.cpp)
 target_link_libraries(bench PRIVATE orderbook_lib)
 
+# Market simulation
+add_executable(sim sim/sim_main.cpp)
+target_link_libraries(sim PRIVATE orderbook_lib)
+
 include(GoogleTest)
 gtest_discover_tests(unit_tests)

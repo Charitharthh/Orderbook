@@ -6,7 +6,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
-#include <string>     // std::stod
+#include <string>     // std::stod, std::stoull
 #include <unordered_map>
 #include <utility>    // std::pair
 #include <vector>
@@ -23,8 +23,8 @@ struct Quotes {
 };
 
 // mid: current mid price of the book. inventory: units the maker holds (can be negative).
-Quotes computeQuotes(double mid, Quantity inventory) {
-    const double halfSpread = 2.0;  // ticks either side of the mid
+// halfSpread: ticks either side of the mid.
+Quotes computeQuotes(double mid, Quantity inventory, double halfSpread) {
     const double skew = 0.04;       // ticks of shift per unit of inventory
     const Quantity limit = 100;     // stop adding to a position beyond this
 
@@ -63,26 +63,28 @@ std::optional<Side> onTrade(const Trade& t, const std::unordered_map<OrderId, Si
 }
 
 // ---------------- Simulation ----------------
+// Usage: sim [informedProb=0.0] [halfSpread=2.0] [seed=42]
 
 int main(int argc, char* argv[]) {
-    // ---- Parameters ----
+    // ---- Command-line parameters ----
+    const double kInformedProb = (argc > 1) ? std::stod(argv[1]) : 0.0;
+    const double kHalfSpread   = (argc > 2) ? std::stod(argv[2]) : 2.0;
+    const std::uint64_t kSeed  = (argc > 3) ? std::stoull(argv[3]) : 42;
+
+    // ---- Fixed parameters ----
     const int kSteps = 10'000;
     const double kArrivalRate = 3.0;   // average noise orders per step (Poisson)
     const int kOrderLifetime = 20;     // steps before an unfilled noise limit order is cancelled
     const Price kMinPrice = 9000;
     const Price kMaxPrice = 11000;
     const Quantity kQuoteSize = 5;     // units on each side of the maker's quotes
-
-    // Informed traders: each step, with probability kInformedProb, one trader sees the
-    // true price kLookahead steps ahead and trades towards it.
-    const double kInformedProb = (argc > 1) ? std::stod(argv[1]) : 0.0;
-    const int kLookahead = 10;
+    const int kLookahead = 10;         // how far ahead informed traders see
     const Quantity kInformedSize = 5;
     const int kMarkoutHorizon = 10;    // judge each maker trade by the true price this many steps later
 
-    // ---- Randomness (fixed seeds: reproducible runs) ----
-    std::mt19937_64 priceRng(7);   // its own generator: the price path never depends on the traders
-    std::mt19937_64 rng(42);       // everything else
+    // ---- Randomness (seeded: reproducible runs) ----
+    std::mt19937_64 priceRng(kSeed + 1'000'000);  // separate stream: price path never depends on traders
+    std::mt19937_64 rng(kSeed);                   // everything else
     std::uniform_int_distribution<int> coin(0, 1);
     std::poisson_distribution<int> arrivals(kArrivalRate);
     std::uniform_int_distribution<int> percent(0, 99);
@@ -109,6 +111,7 @@ int main(int argc, char* argv[]) {
     std::size_t informedOrders = 0;
     Quantity informedVolume = 0;       // units informed traders traded in total
     Quantity informedVsMaker = 0;      // of those, units traded against the market maker
+    Quantity makerVolume = 0;          // all units the maker traded
     std::int64_t markoutInformed = 0;  // maker's markout on trades against informed traders
     std::int64_t markoutOther = 0;     // maker's markout on all its other trades
 
@@ -128,6 +131,7 @@ int main(int argc, char* argv[]) {
         for (const Trade& t : trades) {
             auto side = onTrade(t, mmOrders, mm);
             if (side) {
+                makerVolume += t.quantity;
                 tradesCsv << step << ',' << (*side == Side::Buy ? "buy" : "sell") << ','
                           << t.price << ',' << t.quantity << '\n';
 
@@ -171,7 +175,7 @@ int main(int argc, char* argv[]) {
 
         // 4. Maker posts fresh quotes. Record the ID BEFORE sending, so a quote that
         //    trades immediately is already recognised as the maker's.
-        Quotes q = computeQuotes(lastMid, mm.inventory);
+        Quotes q = computeQuotes(lastMid, mm.inventory, kHalfSpread);
         if (q.bid) {
             OrderId id = nextId++;
             mmOrders[id] = Side::Buy;
@@ -218,29 +222,17 @@ int main(int argc, char* argv[]) {
         std::int64_t stepPnl = mm.cash + mm.inventory * truePrice;
         stepsCsv << step << ',' << truePrice << ',' << lastMid << ','
                  << mm.inventory << ',' << mm.cash << ',' << stepPnl << '\n';
-
-        if (step % 1000 == 0) {
-            std::cout << "step " << step
-                      << "  true " << truePrice
-                      << "  mid " << lastMid
-                      << "  inv " << mm.inventory
-                      << "  pnl " << stepPnl << "\n";
-        }
     }
 
     std::int64_t pnl = mm.cash + mm.inventory * truePrice;
-    std::cout << "final: informed prob " << kInformedProb
-              << ", informed orders " << informedOrders
-              << ", true " << truePrice
-              << ", inventory " << mm.inventory
-              << ", PnL " << pnl << " ticks"
-              << ", trades " << tradeCount << "\n";
-    if (informedVolume > 0) {
-        std::cout << "informed volume " << informedVolume
-                  << ", against maker " << informedVsMaker
-                  << " (" << 100.0 * static_cast<double>(informedVsMaker) / static_cast<double>(informedVolume)
-                  << "%)\n";
-    }
-    std::cout << "markout: vs informed " << markoutInformed
-              << ", vs others " << markoutOther << "\n";
+
+    // Human-readable summary.
+    std::cout << "informed " << kInformedProb << ", halfSpread " << kHalfSpread << ", seed " << kSeed
+              << " | PnL " << pnl << ", maker volume " << makerVolume
+              << ", markout informed " << markoutInformed << ", others " << markoutOther << "\n";
+
+    // Machine-readable summary (one CSV line) for the Python experiments.
+    std::cout << "summary," << kInformedProb << ',' << kHalfSpread << ',' << kSeed << ','
+              << pnl << ',' << makerVolume << ',' << markoutInformed << ',' << markoutOther << ','
+              << informedVolume << ',' << informedVsMaker << ',' << tradeCount << "\n";
 }
